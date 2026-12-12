@@ -3789,6 +3789,15 @@ void RenderingServer::init() {
 		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode", PROPERTY_HINT_ENUM, mode_hints), 0);
 		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode.ios", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
 		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/scaling_3d/mode.macos", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
+
+		GLOBAL_DEF_BASIC("rendering/editor_override/enabled", false);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/editor_override/scaling_3d_mode", PROPERTY_HINT_ENUM, mode_hints), 0);
+		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/editor_override/scaling_3d_mode.ios", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
+		GLOBAL_DEF_NOVAL(PropertyInfo(Variant::INT, "rendering/editor_override/scaling_3d_mode.macos", PROPERTY_HINT_ENUM, mode_hints_metal), 0);
+		GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/editor_override/scaling_3d_scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/editor_override/msaa_3d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), 0);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/editor_override/screen_space_aa", PROPERTY_HINT_ENUM, "Disabled (Fastest),FXAA (Fast),SMAA (Average)"), 0);
+		GLOBAL_DEF("rendering/editor_override/use_taa", false);
 	}
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/scale", PROPERTY_HINT_RANGE, "0.1,2.0,0.0001"), 1.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/scaling_3d/fsr_sharpness", PROPERTY_HINT_RANGE, "0,2,0.01"), 0.2f);

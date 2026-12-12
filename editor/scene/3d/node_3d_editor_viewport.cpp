@@ -612,9 +612,10 @@ void Node3DEditorViewport::cancel_transform() {
 }
 
 void Node3DEditorViewport::_update_shrink() {
-	const float scaling_3d_scale = GLOBAL_GET("rendering/scaling_3d/scale");
+	const bool use_override = view_display_menu->get_popup()->is_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_EDITOR_RENDER_OVERRIDE));
+	const float scaling_3d_scale = use_override ? GLOBAL_GET("rendering/editor_override/scaling_3d_scale") : GLOBAL_GET("rendering/scaling_3d/scale");
 	const float shrink_factor = view_display_menu->get_popup()->is_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_HALF_RESOLUTION)) ? 0.5 : 1.0;
-	viewport->set_scaling_3d_scale(MAX(0.25, scaling_3d_scale * shrink_factor));
+	viewport->set_scaling_3d_scale(MAX(0.1, scaling_3d_scale * shrink_factor));
 }
 
 float Node3DEditorViewport::get_znear() const {
@@ -3162,13 +3163,21 @@ void Node3DEditorViewport::_project_settings_changed() {
 	viewport->set_positional_shadow_atlas_quadrant_subdiv(2, Viewport::PositionalShadowAtlasQuadrantSubdiv(atlas_q2));
 	viewport->set_positional_shadow_atlas_quadrant_subdiv(3, Viewport::PositionalShadowAtlasQuadrantSubdiv(atlas_q3));
 
-	// Update MSAA, screen-space AA and debanding if changed
+	// Update MSAA, screen-space AA, TAA, and 3D scaling if changed.
 
-	const int msaa_mode = GLOBAL_GET("rendering/anti_aliasing/quality/msaa_3d");
+	const bool project_override = GLOBAL_GET("rendering/editor_override/enabled");
+	const int override_idx = view_display_menu->get_popup()->get_item_index(VIEW_EDITOR_RENDER_OVERRIDE);
+	if (project_override != last_project_editor_override) {
+		last_project_editor_override = project_override;
+		view_display_menu->get_popup()->set_item_checked(override_idx, project_override);
+	}
+	const bool use_override = view_display_menu->get_popup()->is_item_checked(override_idx);
+
+	const int msaa_mode = use_override ? GLOBAL_GET("rendering/editor_override/msaa_3d") : GLOBAL_GET("rendering/anti_aliasing/quality/msaa_3d");
 	viewport->set_msaa_3d(Viewport::MSAA(msaa_mode));
-	const int ssaa_mode = GLOBAL_GET("rendering/anti_aliasing/quality/screen_space_aa");
+	const int ssaa_mode = use_override ? GLOBAL_GET("rendering/editor_override/screen_space_aa") : GLOBAL_GET("rendering/anti_aliasing/quality/screen_space_aa");
 	viewport->set_screen_space_aa(Viewport::ScreenSpaceAA(ssaa_mode));
-	const bool use_taa = GLOBAL_GET("rendering/anti_aliasing/quality/use_taa");
+	const bool use_taa = use_override ? GLOBAL_GET("rendering/editor_override/use_taa") : GLOBAL_GET("rendering/anti_aliasing/quality/use_taa");
 	viewport->set_use_taa(use_taa);
 
 	const bool transparent_background = GLOBAL_GET("rendering/viewport/transparent_background");
@@ -3183,7 +3192,7 @@ void Node3DEditorViewport::_project_settings_changed() {
 	const float mesh_lod_threshold = GLOBAL_GET("rendering/mesh_lod/lod_change/threshold_pixels");
 	viewport->set_mesh_lod_threshold(mesh_lod_threshold);
 
-	const Viewport::Scaling3DMode scaling_3d_mode = Viewport::Scaling3DMode(int(GLOBAL_GET("rendering/scaling_3d/mode")));
+	const Viewport::Scaling3DMode scaling_3d_mode = Viewport::Scaling3DMode(int(use_override ? GLOBAL_GET("rendering/editor_override/scaling_3d_mode") : GLOBAL_GET("rendering/scaling_3d/mode")));
 	viewport->set_scaling_3d_mode(scaling_3d_mode);
 
 	_update_shrink();
@@ -3273,6 +3282,9 @@ void Node3DEditorViewport::_notification(int p_what) {
 
 		case NOTIFICATION_READY: {
 			ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &Node3DEditorViewport::_project_settings_changed));
+			last_project_editor_override = GLOBAL_GET("rendering/editor_override/enabled");
+			view_display_menu->get_popup()->set_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_EDITOR_RENDER_OVERRIDE), last_project_editor_override);
+			_project_settings_changed();
 			_update_navigation_controls_visibility();
 			_init_gizmo_instance(index);
 		} break;
@@ -4603,6 +4615,12 @@ void Node3DEditorViewport::_menu_option(int p_option) {
 			bool current = view_display_menu->get_popup()->is_item_checked(idx);
 			view_display_menu->get_popup()->set_item_checked(idx, !current);
 			_update_shrink();
+		} break;
+		case VIEW_EDITOR_RENDER_OVERRIDE: {
+			int idx = view_display_menu->get_popup()->get_item_index(VIEW_EDITOR_RENDER_OVERRIDE);
+			bool current = view_display_menu->get_popup()->is_item_checked(idx);
+			view_display_menu->get_popup()->set_item_checked(idx, !current);
+			_project_settings_changed();
 		} break;
 		case VIEW_INFORMATION: {
 			int idx = view_display_menu->get_popup()->get_item_index(VIEW_INFORMATION);
@@ -7079,6 +7097,9 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 	view_display_menu->get_popup()->set_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_ENVIRONMENT), true);
 	view_display_menu->get_popup()->add_separator();
 	view_display_menu->get_popup()->add_check_shortcut(ED_SHORTCUT("spatial_editor/view_half_resolution", TTRC("Half Resolution")), VIEW_HALF_RESOLUTION);
+	view_display_menu->get_popup()->add_check_shortcut(ED_SHORTCUT("spatial_editor/view_editor_render_override", TTRC("Editor Render Override")), VIEW_EDITOR_RENDER_OVERRIDE);
+	last_project_editor_override = GLOBAL_GET("rendering/editor_override/enabled");
+	view_display_menu->get_popup()->set_item_checked(view_display_menu->get_popup()->get_item_index(VIEW_EDITOR_RENDER_OVERRIDE), last_project_editor_override);
 	view_display_menu->get_popup()->add_separator();
 	view_display_menu->get_popup()->add_check_shortcut(ED_SHORTCUT("spatial_editor/view_audio_listener", TTRC("Audio Listener")), VIEW_AUDIO_LISTENER);
 	view_display_menu->get_popup()->add_check_shortcut(ED_SHORTCUT("spatial_editor/view_audio_doppler", TTRC("Enable Doppler")), VIEW_AUDIO_DOPPLER);

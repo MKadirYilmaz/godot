@@ -4438,6 +4438,11 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 		rt->framebuffer_uniform_set = RID(); //chain deleted
 	}
 
+	if (rt->color_srgb.is_valid()) {
+		RD::get_singleton()->free_rid(rt->color_srgb);
+		rt->color_srgb = RID();
+	}
+
 	if (rt->color.is_valid()) {
 		RD::get_singleton()->free_rid(rt->color);
 	}
@@ -4520,6 +4525,12 @@ void TextureStorage::_update_render_target(RenderTarget *rt) {
 	// TODO see if we can lazy create this once we actually use it as we may not need to create this if we have an overridden color buffer...
 	rt->color = RD::get_singleton()->texture_create(rd_color_attachment_format, rd_view);
 	ERR_FAIL_COND(rt->color.is_null());
+
+	if (!rt->use_hdr && rt->color_format_srgb != RD::DATA_FORMAT_MAX && rt->color_format_srgb != rt->color_format) {
+		RD::TextureView srgb_view;
+		srgb_view.format_override = rt->color_format_srgb;
+		rt->color_srgb = RD::get_singleton()->texture_create_shared(srgb_view, rt->color);
+	}
 
 	if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
 		// Use the texture format of the color attachment for the multisample color attachment.
@@ -4919,6 +4930,19 @@ RID TextureStorage::render_target_get_rd_texture(RID p_render_target) {
 
 	if (rt->overridden.color.is_valid()) {
 		return rt->overridden.color;
+	} else {
+		return rt->color;
+	}
+}
+
+RID TextureStorage::render_target_get_rd_texture_srgb(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL_V(rt, RID());
+
+	if (rt->overridden.color.is_valid()) {
+		return rt->overridden.color;
+	} else if (rt->color_srgb.is_valid()) {
+		return rt->color_srgb;
 	} else {
 		return rt->color;
 	}
@@ -5500,7 +5524,7 @@ uint32_t TextureStorage::render_target_get_color_usage_bits(bool p_msaa) {
 		return RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 	} else {
 		// FIXME: Storage bit should only be requested when FSR is required.
-		return RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+		return RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 	}
 }
 

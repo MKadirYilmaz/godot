@@ -349,6 +349,10 @@ struct ImplementationData {
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
 	uint volumetric_fog_pad;
+
+	vec2 cluster_coord_scale;
+	uint cluster_max_x;
+	uint cluster_max_y;
 };
 
 layout(set = 1, binding = 1, std140) uniform ImplementationDataBlock {

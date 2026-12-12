@@ -90,6 +90,53 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_voxelgi() 
 	}
 }
 
+RID RenderForwardClustered::RenderBufferDataForwardClustered::ensure_gizmo_depth(RD::TextureSamples p_samples) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const bool is_msaa = p_samples != RD::TEXTURE_SAMPLES_1;
+	const StringName &tex_name = is_msaa ? RB_TEX_GIZMO_DEPTH_MSAA : RB_TEX_GIZMO_DEPTH;
+
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, tex_name)) {
+		Size2i target_size = render_buffers->get_target_size();
+		RD::DataFormat depth_format = RenderSceneBuffersRD::get_depth_format(false, is_msaa, render_buffers->get_can_be_storage());
+		uint32_t usage_bits = RenderSceneBuffersRD::get_depth_usage_bits(false, is_msaa, false);
+		return render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, tex_name, depth_format, usage_bits, p_samples, target_size, 0, 1, true, false);
+	}
+
+	return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, tex_name);
+}
+
+RID RenderForwardClustered::RenderBufferDataForwardClustered::ensure_gizmo_color_msaa(const RD::TextureFormat &p_dest_format, RD::TextureSamples p_samples) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+
+	const bool needs_srgb_view = p_dest_format.shareable_formats.has(RD::DATA_FORMAT_R8G8B8A8_SRGB) && p_dest_format.format != RD::DATA_FORMAT_R8G8B8A8_SRGB;
+
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_GIZMO_COLOR_MSAA)) {
+		Size2i target_size = render_buffers->get_target_size();
+		RD::TextureFormat tf;
+		tf.format = p_dest_format.format;
+		tf.width = target_size.x;
+		tf.height = target_size.y;
+		tf.depth = 1;
+		tf.array_layers = 1;
+		tf.mipmaps = 1;
+		tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		tf.samples = p_samples;
+		tf.is_discardable = false;
+		tf.shareable_formats = p_dest_format.shareable_formats;
+
+		render_buffers->create_texture_from_format(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_GIZMO_COLOR_MSAA, tf, RD::TextureView(), true);
+	}
+
+	if (needs_srgb_view) {
+		RD::TextureView srgb_view;
+		srgb_view.format_override = RD::DATA_FORMAT_R8G8B8A8_SRGB;
+		return render_buffers->get_texture_slice_view(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_GIZMO_COLOR_MSAA, 0, 0, 1, 1, srgb_view);
+	}
+
+	return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_GIZMO_COLOR_MSAA);
+}
+
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *p_effect) {
 	if (fsr2_context == nullptr) {
 		fsr2_context = p_effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
@@ -730,6 +777,10 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		uint32_t cluster_screen_height = Math::division_round_up((uint32_t)p_screen_size.height, p_render_data->cluster_size);
 		scene_state.ubo.cluster_type_size = cluster_screen_width * cluster_screen_height * (scene_state.ubo.max_cluster_element_count_div_32 + 32);
 		scene_state.ubo.cluster_width = cluster_screen_width;
+		scene_state.ubo.cluster_coord_scale[0] = 1.0f;
+		scene_state.ubo.cluster_coord_scale[1] = 1.0f;
+		scene_state.ubo.cluster_max_x = cluster_screen_width > 0 ? cluster_screen_width - 1 : 0;
+		scene_state.ubo.cluster_max_y = cluster_screen_height > 0 ? cluster_screen_height - 1 : 0;
 	}
 
 	scene_state.ubo.gi_upscale_for_msaa = false;
@@ -962,16 +1013,21 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	if (!p_append) {
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
-			// Opaque fills motion and alpha lists.
+			// Opaque fills motion, alpha, and editor gizmo lists.
 			render_list[RENDER_LIST_MOTION].clear();
 			render_list[RENDER_LIST_ALPHA].clear();
+			render_list[RENDER_LIST_GIZMOS_OPAQUE].clear();
+			render_list[RENDER_LIST_GIZMOS_ALPHA].clear();
 		}
 	}
+
+	const bool separate_gizmos = (p_render_list == RENDER_LIST_OPAQUE && p_render_data->reflection_probe.is_null() && p_render_data->render_buffers.is_valid());
 
 	//fill list
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		const bool is_gizmo = separate_gizmos && ((inst->layer_mask & EDITOR_GIZMO_LAYER_MASK) != 0) && ((inst->layer_mask & 0x000FFFFFu) == 0);
 
 		Vector3 center = inst->transform.origin;
 		if (p_render_data->scene_data->cam_orthogonal) {
@@ -1164,43 +1220,55 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					force_alpha = true;
 				}
 
-				if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
-					rl->add_element(surf);
-				}
-
-				if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
-					surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
-					render_list[RENDER_LIST_ALPHA].add_element(surf);
-					if (uses_gi) {
-						surf->sort.uses_forward_gi = 1;
+				if (is_gizmo) {
+					if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
+						surf->color_pass_inclusion_mask = 0;
+						render_list[RENDER_LIST_GIZMOS_OPAQUE].add_element(surf);
 					}
-				} else if (p_using_motion_pass && (uses_motion || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR))) {
-					surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
-					render_list[RENDER_LIST_MOTION].add_element(surf);
+					if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
+						surf->sort.uses_forward_gi = 0;
+						render_list[RENDER_LIST_GIZMOS_ALPHA].add_element(surf);
+					}
 				} else {
-					surf->color_pass_inclusion_mask = 0;
-				}
+					if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
+						rl->add_element(surf);
+					}
 
-				if (uses_lightmap) {
-					surf->sort.uses_lightmap = 1;
-					surf->uses_lightmap_specular = uses_lightmap_specular;
-					scene_state.used_lightmap = true;
-				}
+					if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
+						render_list[RENDER_LIST_ALPHA].add_element(surf);
+						if (uses_gi) {
+							surf->sort.uses_forward_gi = 1;
+						}
+					} else if (p_using_motion_pass && (uses_motion || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_MOTION_VECTOR))) {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_MOTION_VECTORS;
+						render_list[RENDER_LIST_MOTION].add_element(surf);
+					} else {
+						surf->color_pass_inclusion_mask = 0;
+					}
 
-				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SUBSURFACE_SCATTERING) {
-					scene_state.used_sss = true;
-				}
-				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) {
-					scene_state.used_screen_texture = true;
-				}
-				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_NORMAL_TEXTURE) {
-					scene_state.used_normal_texture = true;
-				}
-				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
-					scene_state.used_depth_texture = true;
-				}
-				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
-					scene_state.used_opaque_stencil = true;
+					if (uses_lightmap) {
+						surf->sort.uses_lightmap = 1;
+						surf->uses_lightmap_specular = uses_lightmap_specular;
+						scene_state.used_lightmap = true;
+					}
+
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SUBSURFACE_SCATTERING) {
+						scene_state.used_sss = true;
+					}
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) {
+						scene_state.used_screen_texture = true;
+					}
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_NORMAL_TEXTURE) {
+						scene_state.used_normal_texture = true;
+					}
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DEPTH_TEXTURE) {
+						scene_state.used_depth_texture = true;
+					}
+					if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
+						scene_state.used_opaque_stencil = true;
+					}
 				}
 			} else if (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW) {
@@ -1999,11 +2067,23 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
+	if (!render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.is_empty()) {
+		render_list[RENDER_LIST_GIZMOS_OPAQUE].sort_by_key();
+	}
+	if (!render_list[RENDER_LIST_GIZMOS_ALPHA].elements.is_empty()) {
+		render_list[RENDER_LIST_GIZMOS_ALPHA].sort_by_reverse_depth_and_priority();
+	}
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
+	if (!render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.is_empty()) {
+		_fill_instance_data(RENDER_LIST_GIZMOS_OPAQUE, render_info);
+	}
+	if (!render_list[RENDER_LIST_GIZMOS_ALPHA].elements.is_empty()) {
+		_fill_instance_data(RENDER_LIST_GIZMOS_ALPHA, render_info);
+	}
 
 	RD::get_singleton()->draw_command_end_label();
 
@@ -2520,6 +2600,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_end_label();
 
+	bool resolved_post_transparent_depth = false;
 	if (rb_data.is_valid() && use_msaa) {
 		RENDER_TIMESTAMP("> Resolve MSAA (Post-Transparent)");
 		RD::get_singleton()->draw_command_begin_label("Resolve MSAA (Post-Transparent)");
@@ -2534,6 +2615,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->texture_resolve_multisample(rb->get_color_msaa(v), rb->get_internal_texture(v));
 		}
 		if (resolve_transparent_depth) {
+			resolved_post_transparent_depth = true;
 			RENDER_TIMESTAMP("Resolve Depth");
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
@@ -2650,6 +2732,102 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		RENDER_TIMESTAMP("Tonemap");
 
 		_render_buffers_post_process_and_tonemap(p_render_data);
+
+		const bool has_gizmos = !render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.is_empty() || !render_list[RENDER_LIST_GIZMOS_ALPHA].elements.is_empty();
+		if (has_gizmos) {
+			RENDER_TIMESTAMP("Render Gizmos Pass");
+			RD::get_singleton()->draw_command_begin_label("Render Gizmos Pass");
+
+			Size2i internal_size = rb->get_internal_size();
+			Size2i target_size = rb->get_target_size();
+			const bool scale_is_native = (internal_size == target_size);
+
+			RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+			RID render_target = rb->get_render_target();
+			if (texture_storage->render_target_get_msaa_needs_resolve(render_target)) {
+				texture_storage->render_target_do_msaa_resolve(render_target);
+			}
+
+			RID dest_color = texture_storage->render_target_get_rd_texture_srgb(render_target);
+			RD::TextureFormat dest_format = RD::get_singleton()->texture_get_format(dest_color);
+			const bool gizmo_use_msaa = use_msaa && rb->get_view_count() == 1 && (dest_format.usage_bits & RD::TEXTURE_USAGE_CAN_COPY_TO_BIT);
+
+			if (use_msaa && !resolved_post_transparent_depth && (!scale_is_native || !gizmo_use_msaa)) {
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), internal_size, texture_multisamples[msaa]);
+				}
+				resolved_post_transparent_depth = true;
+			}
+
+			RID gizmo_color;
+			RID gizmo_depth;
+			if (gizmo_use_msaa) {
+				gizmo_color = rb_data->ensure_gizmo_color_msaa(dest_format, rb->get_texture_samples());
+				RID gizmo_msaa_fb = FramebufferCacheRD::get_singleton()->get_cache(gizmo_color);
+				copy_effects->copy_to_fb_rect(dest_color, gizmo_msaa_fb, Rect2i(Point2i(), target_size), false, false, false, false, RID(), false, false, false, false, Rect2(), 1.0, false);
+
+				if (scale_is_native) {
+					gizmo_depth = rb->get_depth_msaa();
+				} else {
+					gizmo_depth = rb_data->ensure_gizmo_depth(rb->get_texture_samples());
+					RID dst_depth_fb = FramebufferCacheRD::get_singleton()->get_cache(gizmo_depth);
+					copy_effects->copy_depth_to_fb(rb->get_depth_texture(0), dst_depth_fb);
+				}
+			} else {
+				gizmo_color = dest_color;
+				if (scale_is_native) {
+					gizmo_depth = rb->get_depth_texture();
+				} else {
+					gizmo_depth = rb_data->ensure_gizmo_depth(RD::TEXTURE_SAMPLES_1);
+					for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+						RID src_depth = rb->get_depth_texture(v);
+						RID dst_depth = rb->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_GIZMO_DEPTH, v, 0);
+						RID dst_depth_fb = FramebufferCacheRD::get_singleton()->get_cache(dst_depth);
+						copy_effects->copy_depth_to_fb(src_depth, dst_depth_fb);
+					}
+				}
+			}
+
+			RID gizmo_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), gizmo_color, gizmo_depth);
+
+			Vector2 prev_taa_jitter = p_render_data->scene_data->taa_jitter;
+			p_render_data->scene_data->taa_jitter = Vector2();
+			uint32_t gizmo_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, target_size, target_size, p_default_bg_color, false);
+			p_render_data->scene_data->taa_jitter = prev_taa_jitter;
+
+			if (!scale_is_native) {
+				uint32_t cluster_screen_width = Math::division_round_up((uint32_t)internal_size.width, p_render_data->cluster_size);
+				uint32_t cluster_screen_height = Math::division_round_up((uint32_t)internal_size.height, p_render_data->cluster_size);
+				scene_state.ubo.cluster_width = cluster_screen_width;
+				scene_state.ubo.cluster_type_size = cluster_screen_width * cluster_screen_height * (scene_state.ubo.max_cluster_element_count_div_32 + 32);
+				scene_state.ubo.cluster_coord_scale[0] = float(internal_size.width) / float(target_size.width);
+				scene_state.ubo.cluster_coord_scale[1] = float(internal_size.height) / float(target_size.height);
+				scene_state.ubo.cluster_max_x = cluster_screen_width > 0 ? cluster_screen_width - 1 : 0;
+				scene_state.ubo.cluster_max_y = cluster_screen_height > 0 ? cluster_screen_height - 1 : 0;
+				RD::get_singleton()->buffer_update(scene_state.implementation_uniform_buffers[gizmo_pass_uniform_buffer_index], 0, sizeof(SceneState::UBO), &scene_state.ubo);
+			}
+
+			uint32_t gizmo_color_pass_flags = is_multiview ? COLOR_PASS_FLAG_MULTIVIEW : 0;
+			Rect2i gizmo_region = scale_is_native ? p_render_data->render_region : Rect2i();
+
+			if (!render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.is_empty()) {
+				RID gizmo_rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_GIZMOS_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, gizmo_pass_uniform_buffer_index, false);
+				RenderListParameters render_list_params(render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.ptr(), render_list[RENDER_LIST_GIZMOS_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_GIZMOS_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, gizmo_color_pass_flags, true, p_render_data->directional_light_soft_shadows, gizmo_rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, false);
+				_render_list_with_draw_list(&render_list_params, gizmo_fb, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, gizmo_region);
+			}
+
+			if (!render_list[RENDER_LIST_GIZMOS_ALPHA].elements.is_empty()) {
+				RID gizmo_rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_GIZMOS_ALPHA, p_render_data, is_multiview, radiance_texture, samplers, gizmo_pass_uniform_buffer_index, false);
+				RenderListParameters render_list_params(render_list[RENDER_LIST_GIZMOS_ALPHA].elements.ptr(), render_list[RENDER_LIST_GIZMOS_ALPHA].element_info.ptr(), render_list[RENDER_LIST_GIZMOS_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, gizmo_color_pass_flags | COLOR_PASS_FLAG_TRANSPARENT, true, p_render_data->directional_light_soft_shadows, gizmo_rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, false);
+				_render_list_with_draw_list(&render_list_params, gizmo_fb, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, gizmo_region);
+			}
+
+			if (gizmo_use_msaa) {
+				RD::get_singleton()->texture_resolve_multisample(gizmo_color, dest_color);
+			}
+
+			RD::get_singleton()->draw_command_end_label();
+		}
 	}
 
 	if (rb_data.is_valid()) {

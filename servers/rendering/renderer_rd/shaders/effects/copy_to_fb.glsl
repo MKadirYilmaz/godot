@@ -103,6 +103,11 @@ layout(set = 1, binding = 0) uniform sampler2D source_color2;
 #endif /* USE_MULTIVIEW */
 #endif /* !SET_COLOR */
 
+#ifdef MODE_DEPTH_ONLY
+void main() {
+	gl_FragDepth = textureLod(source_color, uv_interp, 0.0).r;
+}
+#else
 layout(location = 0) out vec4 frag_color;
 
 vec3 linear_to_srgb(vec3 color) {
@@ -192,3 +197,4 @@ void main() {
 	frag_color = color / params.luminance_multiplier;
 #endif // MODE_SET_COLOR
 }
+#endif // MODE_DEPTH_ONLY

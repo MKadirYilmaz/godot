@@ -165,6 +165,7 @@ class Node3DEditorViewport : public Control {
 		VIEW_ORTHOGONAL,
 		VIEW_SWITCH_PERSPECTIVE_ORTHOGONAL,
 		VIEW_HALF_RESOLUTION,
+		VIEW_EDITOR_RENDER_OVERRIDE,
 		VIEW_AUDIO_LISTENER,
 		VIEW_AUDIO_DOPPLER,
 		VIEW_GIZMOS,
@@ -279,6 +280,7 @@ private:
 	Camera3D *camera = nullptr;
 	bool transforming = false;
 	bool transform_gizmo_visible = true;
+	bool last_project_editor_override = false;
 	bool collision_reposition = false;
 	real_t gizmo_scale;
 
