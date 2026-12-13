@@ -54,11 +54,18 @@
 #define RB_TEX_NORMAL_ROUGHNESS_MSAA SNAME("normal_roughness_msaa")
 #define RB_TEX_VOXEL_GI SNAME("voxel_gi")
 #define RB_TEX_VOXEL_GI_MSAA SNAME("voxel_gi_msaa")
+#define RB_TEX_GIZMO_DEPTH SNAME("gizmo_depth")
+#define RB_TEX_GIZMO_DEPTH_MSAA SNAME("gizmo_depth_msaa")
+#define RB_TEX_GIZMO_COLOR_MSAA SNAME("gizmo_color_msaa")
 
 namespace RendererSceneRenderImplementation {
 
 class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
+
+	// Bits 24..30: MISC_TOOL_LAYER (24), GIZMO_GRID_LAYER (25), GIZMO_EDIT_LAYER (26),
+	// and GIZMO_BASE_LAYER + 0..3 (27..30). Excludes bit 31 (UI Layer 32, used by e.g. Terrain3D mouse picking).
+	static constexpr uint32_t EDITOR_GIZMO_LAYER_MASK = 0x7F000000u;
 
 	enum {
 		SCENE_UNIFORM_SET = 0,
@@ -79,6 +86,8 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 		RENDER_LIST_OPAQUE, //used for opaque objects
 		RENDER_LIST_MOTION, //used for opaque objects with motion
 		RENDER_LIST_ALPHA, //used for transparent objects
+		RENDER_LIST_GIZMOS_OPAQUE, //used for post-tonemap opaque editor gizmos
+		RENDER_LIST_GIZMOS_ALPHA, //used for post-tonemap transparent editor gizmos
 		RENDER_LIST_SECONDARY, //used for shadows and other objects
 		RENDER_LIST_MAX
 	};
@@ -142,6 +151,9 @@ public:
 		RID get_voxelgi() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI); }
 		RID get_voxelgi(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI, p_layer, 0); }
 		RID get_voxelgi_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI_MSAA, p_layer, 0); }
+
+		RID ensure_gizmo_depth(RD::TextureSamples p_samples);
+		RID ensure_gizmo_color_msaa(const RD::TextureFormat &p_dest_format, RD::TextureSamples p_samples);
 
 		void ensure_fsr2(RendererRD::FSR2Effect *p_effect);
 		RendererRD::FSR2Context *get_fsr2_context() const { return fsr2_context; }
@@ -328,6 +340,10 @@ private:
 			float volumetric_fog_inv_length;
 			float volumetric_fog_detail_spread;
 			uint32_t volumetric_fog_pad;
+
+			float cluster_coord_scale[2];
+			uint32_t cluster_max_x;
+			uint32_t cluster_max_y;
 		};
 
 		struct PushConstantUbershader {
@@ -420,7 +436,7 @@ private:
 		uint32_t max_lightmaps;
 		RID lightmap_buffer;
 
-		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
+		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_GIZMOS_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_GIZMOS_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
 
 		LightmapCaptureData *lightmap_captures = nullptr;

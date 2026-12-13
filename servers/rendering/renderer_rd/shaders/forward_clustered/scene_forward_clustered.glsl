@@ -547,7 +547,7 @@ void vertex_shader(vec3 vertex_input,
 
 	uvec2 screen_size = uvec2(1.0 / scene_data.screen_pixel_size);
 	uvec2 screen_pixel = clamp(uvec2(clip_pos * vec2(screen_size)), uvec2(0), screen_size - uvec2(1));
-	uvec2 cluster_pos = screen_pixel >> implementation_data.cluster_shift;
+	uvec2 cluster_pos = min(uvec2(vec2(screen_pixel) * implementation_data.cluster_coord_scale) >> implementation_data.cluster_shift, uvec2(implementation_data.cluster_max_x, implementation_data.cluster_max_y));
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
 	uint cluster_z = uint(clamp((-vertex_interp.z / scene_data.z_far) * 32.0, 0.0, 31.0));
 
@@ -1541,9 +1541,9 @@ void fragment_shader(in SceneData scene_data) {
 #ifndef MODE_RENDER_DEPTH
 
 #ifdef USE_MULTIVIEW
-	uvec2 cluster_pos = uvec2(combined_uv.xy / scene_data.screen_pixel_size) >> implementation_data.cluster_shift;
+	uvec2 cluster_pos = min(uvec2((combined_uv.xy / scene_data.screen_pixel_size) * implementation_data.cluster_coord_scale) >> implementation_data.cluster_shift, uvec2(implementation_data.cluster_max_x, implementation_data.cluster_max_y));
 #else
-	uvec2 cluster_pos = uvec2(gl_FragCoord.xy) >> implementation_data.cluster_shift;
+	uvec2 cluster_pos = min(uvec2(gl_FragCoord.xy * implementation_data.cluster_coord_scale) >> implementation_data.cluster_shift, uvec2(implementation_data.cluster_max_x, implementation_data.cluster_max_y));
 #endif
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
 
